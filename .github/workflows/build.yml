@@ -31,7 +31,6 @@ jobs:
         env:
           APPLE_CREDS: ${{ secrets.APPLE_CREDENTIALS }}
         run: |
-          # Parse each field into a local variable
           TEAM_ID=$(echo "$APPLE_CREDS" | jq -r '.team_id')
           CERT_B64=$(echo "$APPLE_CREDS" | jq -r '.certificate_base64 // empty')
           CERT_PASS=$(echo "$APPLE_CREDS" | jq -r '.certificate_password // empty')
@@ -41,7 +40,7 @@ jobs:
           API_ISSUER_ID=$(echo "$APPLE_CREDS" | jq -r '.api_issuer_id // empty')
           API_KEY_B64=$(echo "$APPLE_CREDS" | jq -r '.api_key_base64 // empty')
 
-          # Mask ALL values so they never appear in logs
+          # Mask ALL values so they never appear in public logs
           echo "::add-mask::$TEAM_ID"
           [ -n "$CERT_B64" ] && echo "::add-mask::$CERT_B64"
           [ -n "$CERT_PASS" ] && echo "::add-mask::$CERT_PASS"
@@ -51,7 +50,6 @@ jobs:
           [ -n "$API_ISSUER_ID" ] && echo "::add-mask::$API_ISSUER_ID"
           [ -n "$API_KEY_B64" ] && echo "::add-mask::$API_KEY_B64"
 
-          # Write masked values to GITHUB_OUTPUT
           {
             echo "team_id=$TEAM_ID"
             echo "certificate_base64=$CERT_B64"
@@ -61,9 +59,7 @@ jobs:
             echo "api_key_id=$API_KEY_ID"
             echo "api_issuer_id=$API_ISSUER_ID"
             echo "api_key_base64=$API_KEY_B64"
-          } >> $GITHUB_OUTPUT
-
-
+          } >> "$GITHUB_OUTPUT"
 
       - name: Configure Git Credentials
         if: inputs.is_private_repo
@@ -74,7 +70,7 @@ jobs:
           git config --global url."https://${REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
 
       - name: Clone App Repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.repository_url }}
           ref: ${{ inputs.repository_branch }}
@@ -101,79 +97,61 @@ jobs:
             exit 1
           fi
 
-          # Mask bundle identifier
           echo "::add-mask::$BUNDLE_ID"
 
-          echo "app_name=$APP_NAME" >> $GITHUB_OUTPUT
-          echo "bundle_id=$BUNDLE_ID" >> $GITHUB_OUTPUT
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-
           APP_NAME_SAFE=$(echo "$APP_NAME" | tr ' ' '-')
-          echo "app_name_safe=$APP_NAME_SAFE" >> $GITHUB_OUTPUT
 
-          # Read CI/CD config from plugins.cicd
           TARGET_PLATFORM=$(jq -r '.plugins.cicd.target_platform // "all_devices"' "$CONF")
           BUILD_MODE=$(jq -r '.plugins.cicd.build_mode // "build_only"' "$CONF")
           IOS_PROV=$(jq -r '.plugins.cicd.ios_provisioning_profile_base64 // empty' "$CONF")
           MAC_PROV=$(jq -r '.plugins.cicd.macos_provisioning_profile_base64 // empty' "$CONF")
 
-          # Mask provisioning profile data
           [ -n "$IOS_PROV" ] && echo "::add-mask::$IOS_PROV"
           [ -n "$MAC_PROV" ] && echo "::add-mask::$MAC_PROV"
 
-          # Validate target_platform
           case "$TARGET_PLATFORM" in
-            all_devices|iphone_and_ipad|iphone_only|ipad_only|macos_only) ;;
+            all_devices|ios|iphone_only|ipad_only|macos_only) ;;
             "") TARGET_PLATFORM="all_devices" ;;
             *) echo "❌ Invalid target_platform"; exit 1 ;;
           esac
 
-          # Validate build_mode
           case "$BUILD_MODE" in
             build_only|publish_to_appstore) ;;
             "") BUILD_MODE="build_only" ;;
             *) echo "❌ Invalid build_mode"; exit 1 ;;
           esac
 
-          echo "target_platform=$TARGET_PLATFORM" >> $GITHUB_OUTPUT
-          echo "build_mode=$BUILD_MODE" >> $GITHUB_OUTPUT
-          echo "ios_provisioning_profile_base64=$IOS_PROV" >> $GITHUB_OUTPUT
-          echo "macos_provisioning_profile_base64=$MAC_PROV" >> $GITHUB_OUTPUT
+          {
+            echo "app_name=$APP_NAME"
+            echo "app_name_safe=$APP_NAME_SAFE"
+            echo "bundle_id=$BUNDLE_ID"
+            echo "version=$VERSION"
+            echo "target_platform=$TARGET_PLATFORM"
+            echo "build_mode=$BUILD_MODE"
+            echo "ios_provisioning_profile_base64=$IOS_PROV"
+            echo "macos_provisioning_profile_base64=$MAC_PROV"
+          } >> "$GITHUB_OUTPUT"
 
-          # CRITICAL: Strip the cicd plugin config from tauri.conf.json before build.
-          # Tauri's generate_context!() embeds the entire plugins section into the
-          # compiled binary. Without this, provisioning profiles would be extractable
-          # from the final .app/.ipa with a simple `strings` command.
+          # Strip cicd plugin config so generate_context!() never embeds profiles into the binary
           jq 'del(.plugins.cicd)' "$CONF" > "${CONF}.tmp" && mv "${CONF}.tmp" "$CONF"
 
-
-
       - name: Setup Xcode
-        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # stable
+        uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
 
-
-      - name: Install Tauri CLI
-        run: cargo install tauri-cli --locked
-
-      - name: Setup Ruby & Fastlane
-        if: steps.tauri.outputs.build_mode == 'publish_to_appstore'
-        run: gem install fastlane
-
       - name: Setup pnpm
-        uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
+        uses: pnpm/action-setup@v6
         with:
           version: latest
 
@@ -186,6 +164,113 @@ jobs:
             pnpm install
           fi
 
+      - name: Resolve Toolchain & Tauri CLI
+        id: tauri_cli
+        working-directory: app
+        run: |
+          xcodebuild -version
+          if pnpm exec tauri --version >/dev/null 2>&1; then
+            echo "✅ Using local @tauri-apps/cli"
+            echo "cmd=pnpm exec tauri" >> "$GITHUB_OUTPUT"
+          else
+            echo "ℹ️ @tauri-apps/cli not found in devDependencies — installing cargo tauri-cli"
+            cargo install tauri-cli --locked
+            echo "cmd=cargo tauri" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Resolve App Store Connect App ID & Auto Build Number
+        id: asc
+        if: steps.tauri.outputs.build_mode == 'publish_to_appstore'
+        working-directory: app
+        env:
+          API_KEY_ID: ${{ steps.apple.outputs.api_key_id }}
+          API_ISSUER_ID: ${{ steps.apple.outputs.api_issuer_id }}
+          API_KEY_B64: ${{ steps.apple.outputs.api_key_base64 }}
+          BUNDLE_ID: ${{ steps.tauri.outputs.bundle_id }}
+        run: |
+          if [ -z "$API_KEY_ID" ] || [ -z "$API_ISSUER_ID" ] || [ -z "$API_KEY_B64" ]; then
+            echo "❌ Missing App Store Connect API credentials"
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/private_keys"
+          API_KEY_PATH="$RUNNER_TEMP/private_keys/AuthKey_${API_KEY_ID}.p8"
+          echo "$API_KEY_B64" | base64 --decode > "$API_KEY_PATH"
+          chmod 600 "$API_KEY_PATH"
+
+          # Mask every individual line of the .p8 key so nothing leaks in logs
+          while IFS= read -r line; do
+            [ -n "$line" ] && echo "::add-mask::$line"
+          done < "$API_KEY_PATH"
+
+          API_KEY_PATH="$API_KEY_PATH" node --input-type=commonjs <<'NODE'
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
+
+          async function main() {
+            const { API_KEY_ID, API_ISSUER_ID, API_KEY_PATH, BUNDLE_ID, GITHUB_OUTPUT } = process.env;
+            const privateKey = fs.readFileSync(API_KEY_PATH, 'utf8');
+            const now = Math.floor(Date.now() / 1000);
+            const header = Buffer.from(JSON.stringify({ alg: 'ES256', kid: API_KEY_ID, typ: 'JWT' })).toString('base64url');
+            const payload = Buffer.from(JSON.stringify({ iss: API_ISSUER_ID, iat: now, exp: now + 600, aud: 'appstoreconnect-v1' })).toString('base64url');
+            const sig = crypto
+              .sign('sha256', Buffer.from(`${header}.${payload}`), { key: privateKey, dsaEncoding: 'ieee-p1363' })
+              .toString('base64url');
+            const token = `${header}.${payload}.${sig}`;
+
+            const ascGet = async (url) => {
+              const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+              if (!res.ok) throw new Error(`App Store Connect API returned HTTP ${res.status}`);
+              return res.json();
+            };
+
+            // 1. Resolve numeric Apple ID from bundle ID
+            const appUrl = `https://api.appstoreconnect.apple.com/v1/apps?filter[bundleId]=${encodeURIComponent(BUNDLE_ID)}&fields[apps]=bundleId`;
+            const appRes = await ascGet(appUrl);
+            const app = (appRes.data || []).find((a) => a.attributes?.bundleId === BUNDLE_ID);
+            if (!app) {
+              throw new Error('App record not found in App Store Connect — create the app in ASC first');
+            }
+            const appleId = String(app.id);
+            console.log(`::add-mask::${appleId}`);
+
+            // 2. Find highest CFBundleVersion across ALL builds (iOS + macOS, all versions)
+            const parseLeadingInt = (v) => {
+              const m = String(v ?? '').trim().match(/^(\d+)/);
+              return m ? BigInt(m[1]) : null;
+            };
+
+            let ascMax = null;
+            let nextUrl = `https://api.appstoreconnect.apple.com/v1/builds?filter[app]=${encodeURIComponent(appleId)}&fields[builds]=version&limit=200`;
+            while (nextUrl) {
+              const buildsRes = await ascGet(nextUrl);
+              for (const b of buildsRes.data || []) {
+                const n = parseLeadingInt(b.attributes?.version);
+                if (n !== null && (ascMax === null || n > ascMax)) ascMax = n;
+              }
+              nextUrl = buildsRes.links?.next || null;
+            }
+
+            // 3. Inject strictly next build number (1 if no prior builds exist)
+            const buildNumber = (ascMax === null ? 1n : ascMax + 1n).toString();
+            const confPath = 'src-tauri/tauri.conf.json';
+            const conf = JSON.parse(fs.readFileSync(confPath, 'utf8'));
+            conf.bundle ??= {};
+            conf.bundle.iOS ??= {};
+            conf.bundle.macOS ??= {};
+            conf.bundle.iOS.bundleVersion = buildNumber;
+            conf.bundle.macOS.bundleVersion = buildNumber;
+            fs.writeFileSync(confPath, `${JSON.stringify(conf, null, 2)}\n`, 'utf8');
+
+            fs.appendFileSync(GITHUB_OUTPUT, `apple_id=${appleId}\nbuild_number=${buildNumber}\n`);
+            console.log(`✅ Auto build number: ${buildNumber} (previous ASC max: ${ascMax === null ? 'none' : ascMax.toString()})`);
+          }
+
+          main().catch((err) => {
+            console.error(`❌ ${err.message}`);
+            process.exit(1);
+          });
+          NODE
 
       - name: Import Certificate
         id: cert
@@ -195,39 +280,56 @@ jobs:
           CERTIFICATE_PASSWORD: ${{ steps.apple.outputs.certificate_password }}
           INSTALLER_CERT_BASE64: ${{ steps.apple.outputs.installer_certificate_base64 }}
           INSTALLER_CERT_PASSWORD: ${{ steps.apple.outputs.installer_certificate_password }}
+          TARGET_PLATFORM: ${{ steps.tauri.outputs.target_platform }}
         run: |
-          CERT_PATH=$RUNNER_TEMP/cert.p12
-          KEYCHAIN_PATH=$RUNNER_TEMP/app.keychain-db
+          CERT_PATH="$RUNNER_TEMP/cert.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/app.keychain-db"
           KEYCHAIN_PASSWORD=$(openssl rand -base64 32)
           echo "::add-mask::$KEYCHAIN_PASSWORD"
 
-          echo "$CERTIFICATE_BASE64" | base64 --decode > $CERT_PATH
+          if [ -z "$CERTIFICATE_BASE64" ]; then
+            echo "❌ Missing certificate_base64"
+            exit 1
+          fi
 
-          security create-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
-          security set-keychain-settings -lut 21600 $KEYCHAIN_PATH
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
-          security import $CERT_PATH -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH 2>/dev/null
+          echo "$CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security default-keychain -s "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+          security import "$CERT_PATH" -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
 
           INSTALLER_CERT_NAME=""
-          if [ -n "$INSTALLER_CERT_BASE64" ]; then
-            echo "$INSTALLER_CERT_BASE64" | base64 --decode > $RUNNER_TEMP/installer_cert.p12
-            security import $RUNNER_TEMP/installer_cert.p12 -P "$INSTALLER_CERT_PASSWORD" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH 2>/dev/null
-            INSTALLER_CERT_NAME=$(security find-identity -v -p basic $KEYCHAIN_PATH | grep "3rd Party Mac Developer Installer" | head -1 | sed 's/.*"\(.*\)".*/\1/')
+          if [ "$TARGET_PLATFORM" == "all_devices" ] || [ "$TARGET_PLATFORM" == "macos_only" ]; then
+            if [ -z "$INSTALLER_CERT_BASE64" ]; then
+              echo "❌ Missing installer_certificate_base64 for macOS App Store build"
+              exit 1
+            fi
+
+            echo "$INSTALLER_CERT_BASE64" | base64 --decode > "$RUNNER_TEMP/installer_cert.p12"
+            security import "$RUNNER_TEMP/installer_cert.p12" -P "$INSTALLER_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+
+            INSTALLER_CERT_NAME=$(security find-identity -v -p basic "$KEYCHAIN_PATH" | grep "3rd Party Mac Developer Installer" | head -1 | sed 's/.*"\(.*\)".*/\1/' || true)
+            if [ -z "$INSTALLER_CERT_NAME" ]; then
+              echo "❌ Mac Installer Distribution certificate not found or invalid in keychain"
+              exit 1
+            fi
             echo "::add-mask::$INSTALLER_CERT_NAME"
           fi
 
-          # Mask ALL signing identity names so xcodebuild output never leaks
-          # the developer's full name (e.g. "Apple Distribution: Name (TeamID)")
-          security find-identity -v $KEYCHAIN_PATH | grep -o '"[^"]*"' | tr -d '"' | while read -r identity_name; do
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" >/dev/null
+
+          # Mask ALL signing + installer identity names and personal name portions
+          security find-identity -v -p basic "$KEYCHAIN_PATH" | grep -o '"[^"]*"' | tr -d '"' | while read -r identity_name; do
             [ -n "$identity_name" ] && echo "::add-mask::$identity_name"
-            # Also mask just the personal name portion (between ": " and " (")
             personal_name=$(echo "$identity_name" | sed -n 's/.*: \(.*\) (.*/\1/p')
             [ -n "$personal_name" ] && echo "::add-mask::$personal_name"
           done
 
-          echo "installer_cert_name=$INSTALLER_CERT_NAME" >> $GITHUB_OUTPUT
-          security list-keychain -d user -s $KEYCHAIN_PATH
-
+          echo "installer_cert_name=$INSTALLER_CERT_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Import iOS Provisioning Profile
         id: provision
@@ -235,39 +337,45 @@ jobs:
         env:
           IOS_PROV_B64: ${{ steps.tauri.outputs.ios_provisioning_profile_base64 }}
         run: |
-          PP_PATH=$RUNNER_TEMP/profile.mobileprovision
-          echo "$IOS_PROV_B64" | base64 --decode > $PP_PATH
-          UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" /dev/stdin <<< $(security cms -D -i $PP_PATH 2>/dev/null))
+          if [ -z "$IOS_PROV_B64" ]; then
+            echo "❌ Missing ios_provisioning_profile_base64"
+            exit 1
+          fi
+          PP_PATH="$RUNNER_TEMP/profile.mobileprovision"
+          echo "$IOS_PROV_B64" | base64 --decode > "$PP_PATH"
+          UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" /dev/stdin <<< "$(security cms -D -i "$PP_PATH" 2>/dev/null)")
           echo "::add-mask::$UUID"
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
-          cp $PP_PATH ~/Library/MobileDevice/Provisioning\ Profiles/$UUID.mobileprovision
-          echo "uuid=$UUID" >> $GITHUB_OUTPUT
-
+          cp "$PP_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/"$UUID.mobileprovision"
+          echo "uuid=$UUID" >> "$GITHUB_OUTPUT"
 
       - name: Import macOS Provisioning Profile
         id: mac_provision
-        if: steps.tauri.outputs.build_mode == 'publish_to_appstore' && (steps.tauri.outputs.target_platform == 'all_devices' || steps.tauri.outputs.target_platform == 'macos_only') && steps.tauri.outputs.macos_provisioning_profile_base64 != ''
+        if: steps.tauri.outputs.build_mode == 'publish_to_appstore' && (steps.tauri.outputs.target_platform == 'all_devices' || steps.tauri.outputs.target_platform == 'macos_only')
         env:
           MAC_PROV_B64: ${{ steps.tauri.outputs.macos_provisioning_profile_base64 }}
         run: |
-          MAC_PP_PATH=$RUNNER_TEMP/mac_profile.provisionprofile
-          echo "$MAC_PROV_B64" | base64 --decode > $MAC_PP_PATH
-          MAC_UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" /dev/stdin <<< $(security cms -D -i $MAC_PP_PATH 2>/dev/null))
+          if [ -z "$MAC_PROV_B64" ]; then
+            echo "❌ Missing macos_provisioning_profile_base64"
+            exit 1
+          fi
+          MAC_PP_PATH="$RUNNER_TEMP/mac_profile.provisionprofile"
+          echo "$MAC_PROV_B64" | base64 --decode > "$MAC_PP_PATH"
+          MAC_UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" /dev/stdin <<< "$(security cms -D -i "$MAC_PP_PATH" 2>/dev/null)")
           echo "::add-mask::$MAC_UUID"
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
-          cp $MAC_PP_PATH ~/Library/MobileDevice/Provisioning\ Profiles/$MAC_UUID.provisionprofile
-          echo "uuid=$MAC_UUID" >> $GITHUB_OUTPUT
-
+          cp "$MAC_PP_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/"$MAC_UUID.provisionprofile"
+          echo "uuid=$MAC_UUID" >> "$GITHUB_OUTPUT"
 
       - name: Initialize Tauri iOS
         if: steps.tauri.outputs.target_platform != 'macos_only'
         working-directory: app
         env:
           APPLE_DEVELOPMENT_TEAM: ${{ steps.apple.outputs.team_id }}
+          TAURI_CMD: ${{ steps.tauri_cli.outputs.cmd }}
         run: |
           rm -rf src-tauri/gen/apple
-          cargo tauri ios init
-
+          $TAURI_CMD ios init
 
       - name: Copy App Icons to Xcode Project
         if: steps.tauri.outputs.target_platform != 'macos_only'
@@ -287,45 +395,17 @@ jobs:
             echo "⚠️ No custom iOS icons found at $ICON_DIR — using Tauri defaults"
           fi
 
-      - name: Disable Code Signing (build_only)
-        if: steps.tauri.outputs.target_platform != 'macos_only' && steps.tauri.outputs.build_mode == 'build_only'
-        working-directory: app/src-tauri/gen/apple
-        run: |
-          gem install xcodeproj
-
-          ruby <<'RUBY'
-          require 'xcodeproj'
-
-          proj_path = Dir.glob("*.xcodeproj").first
-          unless proj_path
-            puts "❌ No .xcodeproj found"
-            exit 1
-          end
-
-          project = Xcodeproj::Project.open(proj_path)
-
-          project.targets.each do |target|
-            target.build_configurations.each do |config|
-              config.build_settings['CODE_SIGN_IDENTITY'] = '-'
-              config.build_settings['CODE_SIGNING_REQUIRED'] = 'NO'
-              config.build_settings['CODE_SIGNING_ALLOWED'] = 'NO'
-              config.build_settings['CODE_SIGN_STYLE'] = 'Manual'
-            end
-          end
-
-          project.save
-
-          RUBY
-
-      - name: Configure iOS Signing (App Store)
-        if: steps.tauri.outputs.target_platform != 'macos_only' && steps.tauri.outputs.build_mode == 'publish_to_appstore'
+      - name: Configure iOS Xcode Project
+        if: steps.tauri.outputs.target_platform != 'macos_only'
         working-directory: app/src-tauri/gen/apple
         env:
+          BUILD_MODE: ${{ steps.tauri.outputs.build_mode }}
+          TARGET_PLATFORM: ${{ steps.tauri.outputs.target_platform }}
           TEAM_ID: ${{ steps.apple.outputs.team_id }}
           PROFILE_UUID: ${{ steps.provision.outputs.uuid }}
-          BUNDLE_ID: ${{ steps.tauri.outputs.bundle_id }}
+          BUILD_NUMBER: ${{ steps.asc.outputs.build_number }}
         run: |
-          gem install xcodeproj
+          gem install xcodeproj --no-document
 
           ruby <<'RUBY'
           require 'xcodeproj'
@@ -337,25 +417,47 @@ jobs:
           end
 
           project = Xcodeproj::Project.open(proj_path)
+          build_mode = ENV.fetch("BUILD_MODE", "build_only")
+          target_platform = ENV.fetch("TARGET_PLATFORM", "all_devices")
           team_id = ENV.fetch("TEAM_ID", "")
           profile_uuid = ENV.fetch("PROFILE_UUID", "")
+          build_number = ENV.fetch("BUILD_NUMBER", "")
 
-          app_target = project.targets.find { |t| t.product_type&.include?("application") }
-          unless app_target
-            puts "❌ No application target found"
-            exit 1
-          end
+          device_family = case target_platform
+                          when "iphone_only" then "1"
+                          when "ipad_only"   then "2"
+                          else "1,2"
+                          end
 
-          app_target.build_configurations.each do |config|
-            config.build_settings['CODE_SIGN_STYLE'] = 'Manual'
-            config.build_settings['DEVELOPMENT_TEAM'] = team_id
-            config.build_settings['CODE_SIGN_IDENTITY'] = 'Apple Distribution'
-            config.build_settings['PROVISIONING_PROFILE'] = profile_uuid
-            config.build_settings['PROVISIONING_PROFILE_SPECIFIER'] = ''
+          if build_mode == "publish_to_appstore"
+            app_target = project.targets.find { |t| t.product_type&.include?("application") }
+            unless app_target
+              puts "❌ No application target found"
+              exit 1
+            end
+
+            app_target.build_configurations.each do |config|
+              config.build_settings['CODE_SIGN_STYLE'] = 'Manual'
+              config.build_settings['DEVELOPMENT_TEAM'] = team_id
+              config.build_settings['CODE_SIGN_IDENTITY'] = 'Apple Distribution'
+              config.build_settings['PROVISIONING_PROFILE'] = profile_uuid
+              config.build_settings['PROVISIONING_PROFILE_SPECIFIER'] = ''
+              config.build_settings['TARGETED_DEVICE_FAMILY'] = device_family
+              config.build_settings['CURRENT_PROJECT_VERSION'] = build_number unless build_number.empty?
+            end
+          else
+            project.targets.each do |target|
+              target.build_configurations.each do |config|
+                config.build_settings['CODE_SIGN_IDENTITY'] = '-'
+                config.build_settings['CODE_SIGNING_REQUIRED'] = 'NO'
+                config.build_settings['CODE_SIGNING_ALLOWED'] = 'NO'
+                config.build_settings['CODE_SIGN_STYLE'] = 'Manual'
+                config.build_settings['TARGETED_DEVICE_FAMILY'] = device_family
+              end
+            end
           end
 
           project.save
-
           RUBY
 
       - name: Create ExportOptions.plist
@@ -385,14 +487,11 @@ jobs:
           </plist>
           PLIST_EOF
 
-          # Inject dynamic values using PlistBuddy (avoids shell expansion issues in XML)
           /usr/libexec/PlistBuddy -c "Set :teamID ${TEAM_ID}" ExportOptions.plist 2>/dev/null || \
             /usr/libexec/PlistBuddy -c "Add :teamID string ${TEAM_ID}" ExportOptions.plist
 
           /usr/libexec/PlistBuddy -c "Add :provisioningProfiles dict" ExportOptions.plist
           /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:${BUNDLE_ID} string ${PROFILE_UUID}" ExportOptions.plist
-
-
 
       - name: Build iOS
         if: steps.tauri.outputs.target_platform != 'macos_only'
@@ -401,9 +500,10 @@ jobs:
           APPLE_DEVELOPMENT_TEAM: ${{ steps.apple.outputs.team_id }}
           APP_NAME_SAFE: ${{ steps.tauri.outputs.app_name_safe }}
           BUILD_MODE: ${{ steps.tauri.outputs.build_mode }}
+          TAURI_CMD: ${{ steps.tauri_cli.outputs.cmd }}
         run: |
           if [ "$BUILD_MODE" == "publish_to_appstore" ]; then
-            cargo tauri ios build --export-method app-store-connect
+            $TAURI_CMD ios build --export-method app-store-connect
 
             IPA=$(find src-tauri/gen/apple -name "*.ipa" -type f 2>/dev/null | head -1)
             if [ -n "$IPA" ]; then
@@ -413,7 +513,7 @@ jobs:
               exit 1
             fi
           else
-            cargo tauri ios build --target aarch64-sim 2>&1
+            $TAURI_CMD ios build --target aarch64-sim 2>&1
 
             APP=$(find ~/Library/Developer/Xcode/DerivedData -path "*-iphonesimulator/*.app" -type d 2>/dev/null | head -1)
             if [ -z "$APP" ]; then
@@ -436,11 +536,11 @@ jobs:
           APPLE_DEVELOPMENT_TEAM: ${{ steps.apple.outputs.team_id }}
           APP_NAME_SAFE: ${{ steps.tauri.outputs.app_name_safe }}
           BUILD_MODE: ${{ steps.tauri.outputs.build_mode }}
+          TAURI_CMD: ${{ steps.tauri_cli.outputs.cmd }}
         run: |
-
           if [ "$BUILD_MODE" == "publish_to_appstore" ]; then
             export APPLE_SIGNING_IDENTITY="Apple Distribution"
-            cargo tauri build --ci
+            $TAURI_CMD build --ci --bundles app
 
             APP=$(find src-tauri/target/release/bundle -name "*.app" -type d 2>/dev/null | head -1)
             if [ -z "$APP" ]; then
@@ -449,12 +549,15 @@ jobs:
             fi
           else
             export APPLE_SIGNING_IDENTITY="-"
-            cargo tauri build --ci 2>&1
+            $TAURI_CMD build --ci --bundles app 2>&1
 
             APP=$(find src-tauri/target/release/bundle -name "*.app" -type d 2>/dev/null | head -1)
             if [ -n "$APP" ]; then
               cp -R "$APP" "${APP_NAME_SAFE}-macOS.app"
               zip -r "${APP_NAME_SAFE}-macOS.app.zip" "${APP_NAME_SAFE}-macOS.app"
+            else
+              echo "❌ Build completed but no .app produced"
+              exit 1
             fi
           fi
 
@@ -474,48 +577,33 @@ jobs:
             exit 1
           fi
 
-          # --- 1. Embed the macOS provisioning profile ---
-          if [ -n "$MAC_PROV_B64" ]; then
-            echo "$MAC_PROV_B64" | base64 --decode > "$APP/Contents/embedded.provisionprofile"
+          # 1. Embed macOS provisioning profile
+          echo "$MAC_PROV_B64" | base64 --decode > "$APP/Contents/embedded.provisionprofile"
 
-          else
-            echo "⚠️ No macOS provisioning profile provided — TestFlight may reject the build (ITMS-90889)"
-          fi
-
-          # --- 2. Prepare entitlements for re-signing ---
-          # Use the repo's Entitlements.plist and inject App Store-required identifiers
+          # 2. Inject App Store-required identifiers into Entitlements.plist
           ENTITLEMENTS_PATH="$RUNNER_TEMP/macOS_entitlements.plist"
           cp "src-tauri/Entitlements.plist" "$ENTITLEMENTS_PATH"
 
-          # Inject com.apple.application-identifier and com.apple.developer.team-identifier
-          # (required by App Store but kept out of repo to avoid hardcoding the team ID)
           /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string ${TEAM_ID}.${BUNDLE_ID}" "$ENTITLEMENTS_PATH" 2>/dev/null || \
             /usr/libexec/PlistBuddy -c "Set :com.apple.application-identifier ${TEAM_ID}.${BUNDLE_ID}" "$ENTITLEMENTS_PATH"
           /usr/libexec/PlistBuddy -c "Add :com.apple.developer.team-identifier string ${TEAM_ID}" "$ENTITLEMENTS_PATH" 2>/dev/null || \
             /usr/libexec/PlistBuddy -c "Set :com.apple.developer.team-identifier ${TEAM_ID}" "$ENTITLEMENTS_PATH"
 
-
-
-          # --- 3. Re-sign the bundle (inside-out: nested components first) ---
-          # Sign nested dylibs
+          # 3. Re-sign inside-out (nested dylibs -> frameworks -> main .app)
           find "$APP/Contents/Frameworks" -type f -name "*.dylib" 2>/dev/null | while read -r dylib; do
             codesign --force --options runtime --sign "Apple Distribution" "$dylib"
           done
 
-          # Sign nested frameworks
           find "$APP/Contents/Frameworks" -type d -name "*.framework" 2>/dev/null | while read -r fw; do
             codesign --force --options runtime --sign "Apple Distribution" "$fw"
           done
 
-          # Sign the main bundle with entitlements
           codesign --force --options runtime \
             --entitlements "$ENTITLEMENTS_PATH" \
             --sign "Apple Distribution" \
             "$APP"
 
-
-
-          # --- 4. Verify ---
+          # 4. Verify signature
           codesign --verify --deep --strict "$APP"
 
       - name: Package macOS .pkg
@@ -528,83 +616,67 @@ jobs:
           INSTALLER_CERT: ${{ steps.cert.outputs.installer_cert_name }}
         run: |
           APP=$(find src-tauri/target/release/bundle -name "*.app" -type d 2>/dev/null | head -1)
-
-          if [ -n "$INSTALLER_CERT" ]; then
-            productbuild \
-              --component "$APP" /Applications \
-              --sign "$INSTALLER_CERT" \
-              "${APP_NAME_SAFE}-macOS.pkg"
-
-          else
-
-            cp -R "$APP" "${APP_NAME_SAFE}-macOS.app"
-            zip -r "${APP_NAME_SAFE}-macOS.app.zip" "${APP_NAME_SAFE}-macOS.app"
+          if [ -z "$APP" ]; then
+            echo "❌ No .app bundle found to package"
+            exit 1
           fi
+          if [ -z "$INSTALLER_CERT" ]; then
+            echo "❌ Missing Mac Installer Distribution certificate"
+            exit 1
+          fi
+
+          productbuild \
+            --component "$APP" /Applications \
+            --sign "$INSTALLER_CERT" \
+            "${APP_NAME_SAFE}-macOS.pkg"
 
       - name: Upload to App Store
         if: steps.tauri.outputs.build_mode == 'publish_to_appstore'
         working-directory: app
         env:
-          API_KEY_B64: ${{ steps.apple.outputs.api_key_base64 }}
+          API_PRIVATE_KEYS_DIR: ${{ runner.temp }}/private_keys
           API_KEY_ID: ${{ steps.apple.outputs.api_key_id }}
           API_ISSUER_ID: ${{ steps.apple.outputs.api_issuer_id }}
+          APPLE_ID: ${{ steps.asc.outputs.apple_id }}
           BUNDLE_ID: ${{ steps.tauri.outputs.bundle_id }}
-          TEAM_ID: ${{ steps.apple.outputs.team_id }}
+          VERSION: ${{ steps.tauri.outputs.version }}
+          BUILD_NUMBER: ${{ steps.asc.outputs.build_number }}
+          TARGET_PLATFORM: ${{ steps.tauri.outputs.target_platform }}
           APP_NAME_SAFE: ${{ steps.tauri.outputs.app_name_safe }}
         run: |
-          # Decode API key to a temp file — NEVER store in a shell variable
-          # (::add-mask:: doesn't work for multi-line strings, so the key
-          # would leak line-by-line in logs)
-          API_KEY_FILE="$RUNNER_TEMP/api_key_raw.p8"
-          echo "$API_KEY_B64" | base64 --decode > "$API_KEY_FILE"
-
-          # Mask every individual line of the key so nothing leaks
-          while IFS= read -r line; do
-            [ -n "$line" ] && echo "::add-mask::$line"
-          done < "$API_KEY_FILE"
-
-          API_KEY_PATH="$RUNNER_TEMP/api_key.json"
-          jq -n \
-            --arg key_id "$API_KEY_ID" \
-            --arg issuer_id "$API_ISSUER_ID" \
-            --rawfile key "$API_KEY_FILE" \
-            '{key_id: $key_id, issuer_id: $issuer_id, key: $key, in_house: false}' > "$API_KEY_PATH"
-
-          rm -f "$API_KEY_FILE"
-
-          if [ -f "${APP_NAME_SAFE}-iOS.ipa" ]; then
-
-            fastlane run upload_to_app_store \
-              api_key_path:"$API_KEY_PATH" \
-              app_identifier:"$BUNDLE_ID" \
-              team_id:"$TEAM_ID" \
-              ipa:"${APP_NAME_SAFE}-iOS.ipa" \
-              platform:"ios" \
-              skip_metadata:true \
-              skip_screenshots:true \
-              run_precheck_before_submit:false \
-              submit_for_review:false \
-              ignore_language_directory_validation:true
+          if [ "$TARGET_PLATFORM" != "macos_only" ]; then
+            if [ ! -f "${APP_NAME_SAFE}-iOS.ipa" ]; then
+              echo "❌ Expected iOS IPA not found for upload"
+              exit 1
+            fi
+            xcrun altool --upload-package "${APP_NAME_SAFE}-iOS.ipa" \
+              --type ios \
+              --apple-id "$APPLE_ID" \
+              --bundle-id "$BUNDLE_ID" \
+              --bundle-version "$BUILD_NUMBER" \
+              --bundle-short-version-string "$VERSION" \
+              --apiKey "$API_KEY_ID" \
+              --apiIssuer "$API_ISSUER_ID"
           fi
 
-          if [ -f "${APP_NAME_SAFE}-macOS.pkg" ]; then
-
-            fastlane run upload_to_app_store \
-              api_key_path:"$API_KEY_PATH" \
-              app_identifier:"$BUNDLE_ID" \
-              team_id:"$TEAM_ID" \
-              pkg:"${APP_NAME_SAFE}-macOS.pkg" \
-              platform:"osx" \
-              skip_metadata:true \
-              skip_screenshots:true \
-              run_precheck_before_submit:false \
-              submit_for_review:false \
-              ignore_language_directory_validation:true
+          if [ "$TARGET_PLATFORM" == "all_devices" ] || [ "$TARGET_PLATFORM" == "macos_only" ]; then
+            if [ ! -f "${APP_NAME_SAFE}-macOS.pkg" ]; then
+              echo "❌ Expected macOS PKG not found for upload"
+              exit 1
+            fi
+            xcrun altool --upload-package "${APP_NAME_SAFE}-macOS.pkg" \
+              --type macos \
+              --apple-id "$APPLE_ID" \
+              --bundle-id "$BUNDLE_ID" \
+              --bundle-version "$BUILD_NUMBER" \
+              --bundle-short-version-string "$VERSION" \
+              --apiKey "$API_KEY_ID" \
+              --apiIssuer "$API_ISSUER_ID"
           fi
 
       - name: Upload iOS Artifact
         if: steps.tauri.outputs.build_mode == 'build_only' && steps.tauri.outputs.target_platform != 'macos_only'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.tauri.outputs.app_name }}-iOS-${{ steps.tauri.outputs.version }}
           path: app/${{ steps.tauri.outputs.app_name_safe }}-iOS.app.zip
@@ -612,7 +684,7 @@ jobs:
 
       - name: Upload macOS Artifact
         if: steps.tauri.outputs.build_mode == 'build_only' && (steps.tauri.outputs.target_platform == 'all_devices' || steps.tauri.outputs.target_platform == 'macos_only')
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.tauri.outputs.app_name }}-macOS-${{ steps.tauri.outputs.version }}
           path: app/${{ steps.tauri.outputs.app_name_safe }}-macOS.app.zip
@@ -621,12 +693,12 @@ jobs:
       - name: Cleanup Sensitive Files
         if: always()
         run: |
-          rm -f $RUNNER_TEMP/cert.p12 2>/dev/null
-          rm -f $RUNNER_TEMP/installer_cert.p12 2>/dev/null
-          rm -f $RUNNER_TEMP/api_key.json 2>/dev/null
-          rm -f $RUNNER_TEMP/api_key_raw.p8 2>/dev/null
-          rm -f $RUNNER_TEMP/profile.mobileprovision 2>/dev/null
-          rm -f $RUNNER_TEMP/mac_profile.provisionprofile 2>/dev/null
-          rm -rf ~/Library/MobileDevice/Provisioning\ Profiles/ 2>/dev/null
-          security delete-keychain $RUNNER_TEMP/app.keychain-db 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/cert.p12" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/installer_cert.p12" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/private_keys" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/profile.mobileprovision" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/mac_profile.provisionprofile" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/macOS_entitlements.plist" 2>/dev/null || true
+          rm -rf ~/Library/MobileDevice/Provisioning\ Profiles/ 2>/dev/null || true
+          security delete-keychain "$RUNNER_TEMP/app.keychain-db" 2>/dev/null || true
           git config --global --unset-all url.https://*@github.com/.insteadOf 2>/dev/null || true
