@@ -30,7 +30,17 @@ jobs:
         id: apple
         env:
           APPLE_CREDS: ${{ secrets.APPLE_CREDENTIALS }}
+          REPO_URL: ${{ inputs.repository_url }}
         run: |
+          # Mask repo URL, owner, and repo slug BEFORE checkout runs
+          if [ -n "$REPO_URL" ]; then
+            echo "::add-mask::$REPO_URL"
+            REPO_OWNER="${REPO_URL%%/*}"
+            REPO_NAME="${REPO_URL#*/}"
+            [ "${#REPO_OWNER}" -ge 3 ] && echo "::add-mask::$REPO_OWNER"
+            [ "${#REPO_NAME}" -ge 3 ] && echo "::add-mask::$REPO_NAME"
+          fi
+
           TEAM_ID=$(echo "$APPLE_CREDS" | jq -r '.team_id')
           CERT_B64=$(echo "$APPLE_CREDS" | jq -r '.certificate_base64 // empty')
           CERT_PASS=$(echo "$APPLE_CREDS" | jq -r '.certificate_password // empty')
@@ -100,6 +110,19 @@ jobs:
           echo "::add-mask::$BUNDLE_ID"
 
           APP_NAME_SAFE=$(echo "$APP_NAME" | tr ' ' '-')
+
+          # Mask app name variants & Cargo crate name across Xcode/Cargo/altool logs
+          CARGO_PKG=""
+          if [ -f "src-tauri/Cargo.toml" ]; then
+            CARGO_PKG=$(awk -F'"' '/^\[package\]/{in_pkg=1; next} /^\[/{in_pkg=0} in_pkg && /^name[[:space:]]*=/{print $2; exit}' src-tauri/Cargo.toml || true)
+          fi
+          APP_NAME_UNDERSCORE="${APP_NAME//[ -]/_}"
+          APP_NAME_ESCAPED="${APP_NAME// /\\ }"
+          CARGO_PKG_UNDERSCORE="${CARGO_PKG//-/_}"
+
+          for val in "$APP_NAME" "$APP_NAME_SAFE" "$APP_NAME_UNDERSCORE" "$APP_NAME_ESCAPED" "$CARGO_PKG" "$CARGO_PKG_UNDERSCORE"; do
+            [ "${#val}" -ge 4 ] && echo "::add-mask::$val"
+          done
 
           TARGET_PLATFORM=$(jq -r '.plugins.cicd.target_platform // "all_devices"' "$CONF")
           BUILD_MODE=$(jq -r '.plugins.cicd.build_mode // "build_only"' "$CONF")
@@ -325,11 +348,17 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" >/dev/null
 
           # Mask ALL signing + installer identity names and personal name portions
-          security find-identity -v -p basic "$KEYCHAIN_PATH" | grep -o '"[^"]*"' | tr -d '"' | while read -r identity_name; do
+          security find-identity -v -p basic "$KEYCHAIN_PATH" | { grep -o '"[^"]*"' || true; } | tr -d '"' | while read -r identity_name; do
             [ -n "$identity_name" ] && echo "::add-mask::$identity_name"
             personal_name=$(echo "$identity_name" | sed -n 's/.*: \(.*\) (.*/\1/p')
             [ -n "$personal_name" ] && echo "::add-mask::$personal_name"
           done
+
+          # Mask 40-char SHA-1 hashes of all imported signing & installer certificates
+          { security find-identity -v "$KEYCHAIN_PATH"; security find-identity -v -p basic "$KEYCHAIN_PATH"; } \
+            | { grep -oE '[0-9A-F]{40}' || true; } | sort -u | while read -r cert_hash; do
+              [ -n "$cert_hash" ] && echo "::add-mask::$cert_hash"
+            done
 
           echo "installer_cert_name=$INSTALLER_CERT_NAME" >> "$GITHUB_OUTPUT"
 
@@ -345,8 +374,11 @@ jobs:
           fi
           PP_PATH="$RUNNER_TEMP/profile.mobileprovision"
           echo "$IOS_PROV_B64" | base64 --decode > "$PP_PATH"
-          UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" /dev/stdin <<< "$(security cms -D -i "$PP_PATH" 2>/dev/null)")
+          PP_PLIST=$(security cms -D -i "$PP_PATH" 2>/dev/null)
+          UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" /dev/stdin <<< "$PP_PLIST")
+          PP_NAME=$(/usr/libexec/PlistBuddy -c "Print Name" /dev/stdin <<< "$PP_PLIST" 2>/dev/null || true)
           echo "::add-mask::$UUID"
+          [ -n "$PP_NAME" ] && echo "::add-mask::$PP_NAME"
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
           cp "$PP_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/"$UUID.mobileprovision"
           echo "uuid=$UUID" >> "$GITHUB_OUTPUT"
@@ -363,8 +395,11 @@ jobs:
           fi
           MAC_PP_PATH="$RUNNER_TEMP/mac_profile.provisionprofile"
           echo "$MAC_PROV_B64" | base64 --decode > "$MAC_PP_PATH"
-          MAC_UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" /dev/stdin <<< "$(security cms -D -i "$MAC_PP_PATH" 2>/dev/null)")
+          MAC_PP_PLIST=$(security cms -D -i "$MAC_PP_PATH" 2>/dev/null)
+          MAC_UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" /dev/stdin <<< "$MAC_PP_PLIST")
+          MAC_PP_NAME=$(/usr/libexec/PlistBuddy -c "Print Name" /dev/stdin <<< "$MAC_PP_PLIST" 2>/dev/null || true)
           echo "::add-mask::$MAC_UUID"
+          [ -n "$MAC_PP_NAME" ] && echo "::add-mask::$MAC_PP_NAME"
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
           cp "$MAC_PP_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/"$MAC_UUID.provisionprofile"
           echo "uuid=$MAC_UUID" >> "$GITHUB_OUTPUT"
