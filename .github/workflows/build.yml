@@ -7,6 +7,14 @@ on:
         description: 'Tauri app repository URL'
         required: true
         type: string
+      runner:
+        description: 'macOS runner'
+        required: true
+        type: choice
+        default: 'macos-15'
+        options:
+          - 'macos-15'
+          - 'xcode-27'
       repository_branch:
         description: 'Branch to build'
         required: false
@@ -23,7 +31,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner }}
 
     steps:
       - name: Parse Apple Credentials
