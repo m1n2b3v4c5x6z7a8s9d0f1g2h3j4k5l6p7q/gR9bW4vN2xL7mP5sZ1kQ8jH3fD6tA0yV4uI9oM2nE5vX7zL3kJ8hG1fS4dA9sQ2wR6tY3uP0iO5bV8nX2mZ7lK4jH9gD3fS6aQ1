@@ -168,6 +168,96 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Ensure Matching iOS Simulator SDK (build_only)
+        if: steps.tauri.outputs.build_mode == 'build_only' && steps.tauri.outputs.target_platform != 'macos_only'
+        run: |
+          node --input-type=commonjs <<'NODE'
+          const { execFileSync } = require('node:child_process');
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const run = (cmd, args, env = process.env) => {
+            try {
+              return execFileSync(cmd, args, { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+            } catch {
+              return '';
+            }
+          };
+
+          const parseVer = (v) => v.split('.').map((n) => Number.parseInt(n, 10) || 0);
+          const cmpVer = (a, b) => {
+            const pa = parseVer(a), pb = parseVer(b);
+            for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+              const d = (pa[i] || 0) - (pb[i] || 0);
+              if (d !== 0) return d;
+            }
+            return 0;
+          };
+
+          const inspectSim = (devDir) => {
+            const env = { ...process.env, DEVELOPER_DIR: devDir };
+            const sdk = run('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-version'], env);
+            if (!sdk) return null;
+            const raw = run('xcrun', ['simctl', 'list', 'runtimes', 'available', '-j'], env);
+            let matchedRuntime = false;
+            if (raw) {
+              try {
+                const runtimes = JSON.parse(raw).runtimes || [];
+                matchedRuntime = runtimes.some((r) => {
+                  const isIos = r.platform === 'iOS' || String(r.identifier || '').includes('.iOS-');
+                  const ver = String(r.version || '');
+                  return r.isAvailable && isIos && (ver === sdk || ver.startsWith(`${sdk}.`));
+                });
+              } catch {}
+            }
+            return { sdk, matchedRuntime };
+          };
+
+          const currentDev = run('xcode-select', ['-p']);
+          const current = currentDev ? inspectSim(currentDev) : null;
+          if (current?.matchedRuntime) {
+            console.log(`✅ Active Xcode already has matching iOS Simulator SDK ${current.sdk}`);
+            process.exit(0);
+          }
+
+          console.log('⚠️ Active Xcode lacks a matching iOS Simulator runtime — searching installed Xcodes...');
+          const seen = new Set();
+          let bestMatched = null;
+          let bestSdkOnly = null;
+
+          for (const entry of fs.readdirSync('/Applications')) {
+            if (!/^Xcode.*\.app$/.test(entry)) continue;
+            const devDir = path.join('/Applications', entry, 'Contents', 'Developer');
+            if (!fs.existsSync(devDir)) continue;
+            const realDev = fs.realpathSync(devDir);
+            if (seen.has(realDev)) continue;
+            seen.add(realDev);
+
+            const info = inspectSim(realDev);
+            if (!info) continue;
+            const xcodeVerOut = run('xcodebuild', ['-version'], { ...process.env, DEVELOPER_DIR: realDev });
+            const m = xcodeVerOut.match(/^Xcode\s+([\d.]+)/m);
+            const xcodeVer = m ? m[1] : info.sdk;
+            const candidate = { devDir: realDev, xcodeVer, sdk: info.sdk };
+
+            if (info.matchedRuntime && (!bestMatched || cmpVer(xcodeVer, bestMatched.xcodeVer) > 0)) {
+              bestMatched = candidate;
+            }
+            if (!bestSdkOnly || cmpVer(xcodeVer, bestSdkOnly.xcodeVer) > 0) {
+              bestSdkOnly = candidate;
+            }
+          }
+
+          const chosen = bestMatched || bestSdkOnly;
+          if (chosen) {
+            console.log(`✅ Switching to Xcode ${chosen.xcodeVer} (iphonesimulator ${chosen.sdk}) for build_only`);
+            execFileSync('sudo', ['xcode-select', '-s', chosen.devDir], { stdio: 'inherit' });
+          } else {
+            console.log('⚠️ No pre-installed Xcode has an iOS Simulator SDK — downloading iOS platform...');
+            execFileSync('xcodebuild', ['-downloadPlatform', 'iOS'], { stdio: 'inherit' });
+          }
+          NODE
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
